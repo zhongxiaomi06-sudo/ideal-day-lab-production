@@ -24,8 +24,8 @@
     },
     {
       "path": "apps/ideal-day-lab/content/data-manifest.json",
-      "bytes": 2815,
-      "sha256": "8663cbb157ee16d2a446798a1bcfde7a9558da74fc360cae43e5f10897b28de7"
+      "bytes": 2816,
+      "sha256": "66ed1efaafdc09ecd6e38f1ace92ddde606aba45093065dedd89841868f45cd9"
     },
     {
       "path": "apps/ideal-day-lab/content/day-dawn.mp4",
@@ -64,8 +64,8 @@
     },
     {
       "path": "apps/ideal-day-lab/content/sw.js",
-      "bytes": 740,
-      "sha256": "a536ac1a9c2bfc65f8855c988e3817c6b9f13b9583fb5f14331897bffaa7d85e"
+      "bytes": 2315,
+      "sha256": "0370a9e13ac29d8d50028646bf7b0abc70bf17d85013d8e885f80b169a65e38c"
     },
     {
       "path": "apps/ideal-day-lab/CONTENT.md",
@@ -250,7 +250,7 @@
     {
       "path": "package.json",
       "bytes": 1213,
-      "sha256": "7abdcf201a2ba7cb75d9884cd5eb4963a8d4227d0f92bd6a083cdadd12f1b371"
+      "sha256": "07cd8321b29095c607862e096fd65f54905dc68a5af95a3edf797c15a169f937"
     },
     {
       "path": "packages/contracts/package.json",

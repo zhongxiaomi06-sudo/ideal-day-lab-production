@@ -15,11 +15,11 @@
     {"path":"day-dawn.mp4","sha256":"e4eabb9229a2bc0c51cdc4494a98ef29764832c425ad82c835caac54260193cd","bytes":53842,"contentType":"video/mp4","licenseId":"PEXELS","sourceIds":["pexels:9786287"]},
     {"path":"day-make.mp4","sha256":"245d19a3503ad8838c3c0a5d4d9a948c3a7fb8fe78a3a3bc38ceaef13bc4b2bf","bytes":39049,"contentType":"video/mp4","licenseId":"PEXELS","sourceIds":["pexels:8706227"]},
     {"path":"day-focus.mp4","sha256":"1614a2e7d19382d662f8d8a699e803c9c4035885379e56da6de8d5e52d5ca2b7","bytes":84698,"contentType":"video/mp4","licenseId":"PEXELS","sourceIds":["pexels:7010279"]},
-    {"path":"sw.js","sha256":"a536ac1a9c2bfc65f8855c988e3817c6b9f13b9583fb5f14331897bffaa7d85e","bytes":740,"contentType":"application/javascript","licenseId":"MIT","sourceIds":["ideal-day-lab:sw.js"]}
+    {"path":"sw.js","sha256":"0370a9e13ac29d8d50028646bf7b0abc70bf17d85013d8e885f80b169a65e38c","bytes":2315,"contentType":"application/javascript","licenseId":"MIT","sourceIds":["ideal-day-lab:sw.js"]}
   ],
   "datasets": [
     {"datasetId":"ideal-day-lab-fixture","version":"1","retrievedAt":"2026-08-27","sourceUrl":"project-authored://ideal-day-lab","licenseId":"MIT","transformVersion":"identity-1","outputSha256":"ab5329ec19dd496675534deaa9a5500844251f198aa5f2f8e79b58cbf4a130a4"},
     {"datasetId":"ideal-day-comparison-ledger","version":"1","retrievedAt":"2026-08-27","sourceUrl":"project-authored://ideal-day-lab/comparison-ledger","licenseId":"MIT","transformVersion":"editorial-units-1","outputSha256":"cfe740b8d63004e08cd87b5717a5ac667ff0ccc71b9638a6cd92a7c29d8c1234"}
   ],
-  "totalBytes": 3531474
+  "totalBytes": 3533049
 }
