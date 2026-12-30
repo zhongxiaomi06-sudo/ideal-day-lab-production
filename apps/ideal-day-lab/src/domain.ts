@@ -257,7 +257,7 @@ const keywordMap: Array<[CategoryId, RegExp]> = [
   ['exercise', /walk|run|gym|yoga|swim|cycle|运动|散步|跑步|健身/i],
   ['food', /eat|breakfast|lunch|dinner|cook|coffee|吃|饭|咖啡|做饭/i],
   ['social', /friend|family|people|date|party|朋友|家人|社交/i],
-  ['work-study', /work|make|create|write|study|learn|read|工作|创作|学习|阅读/i],
+  ['work-study', /work|make|create|write|study|learn|read|exam|工作|创作|学习|阅读|考试|复习/i],
   ['care', /care|child|baby|parent|照顾|陪伴/i],
   ['commute', /commute|drive|train|bus|通勤|开车|地铁/i],
   ['play', /play|game|music|movie|wander|游戏|电影|音乐/i],
@@ -266,7 +266,7 @@ const keywordMap: Array<[CategoryId, RegExp]> = [
 const uid = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
 export const minutesOf = (block: TimeBlock) => block.endMin - block.startMin;
-export const formatTime = (minute: number) => `${String(Math.floor(minute / 60) % 24).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
+export const formatTime = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
 export const parseTime = (value: string) => {
   const match = /^(\d{1,2}):(\d{2})$/.exec(value);
   if (!match) return null;
@@ -275,22 +275,80 @@ export const parseTime = (value: string) => {
   return hour >= 0 && hour <= 24 && minute >= 0 && minute < 60 && !(hour === 24 && minute > 0) ? hour * 60 + minute : null;
 };
 
+const isCategory = (value: unknown): value is CategoryId =>
+  typeof value === 'string' && Object.hasOwn(categories, value);
+
+const isId = (value: unknown): value is string =>
+  typeof value === 'string' && Boolean(value.trim()) && value.length <= 128 && value !== '.' && value !== '..';
+
+/** Validate in display order: never sort or silently repair a stored record. */
 export function validateBlocks(blocks: TimeBlock[]): string[] {
-  const errors: string[] = [];
-  if (blocks.length > MAX_BLOCKS) errors.push('TOO_MANY_BLOCKS');
-  const sorted = [...blocks].sort((a, b) => a.startMin - b.startMin);
-  sorted.forEach((block, index) => {
-    if (!Number.isInteger(block.startMin) || !Number.isInteger(block.endMin)) errors.push('NON_INTEGER_TIME');
-    if (block.startMin < 0 || block.endMin > DAY_MINUTES || block.endMin <= block.startMin) errors.push('INVALID_RANGE');
-    if (index > 0 && sorted[index - 1]!.endMin > block.startMin) errors.push('TIME_OVERLAP');
-  });
-  return [...new Set(errors)];
+  if (!Array.isArray(blocks) || !blocks.length) return ['EMPTY_DAY'];
+  if (blocks.length > MAX_BLOCKS) return ['TOO_MANY_BLOCKS'];
+  const errors = new Set<string>();
+  const ids = new Set<string>();
+  let cursor = 0;
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object') return ['INVALID_BLOCK'];
+    if (!isId(block.id) || ids.has(block.id)) errors.add('INVALID_ID');
+    ids.add(block.id);
+    if (!isCategory(block.categoryId) || typeof block.title !== 'string' || block.title.length > 80) errors.add('INVALID_BLOCK');
+    if (!Number.isInteger(block.startMin) || !Number.isInteger(block.endMin)) errors.add('NON_INTEGER_TIME');
+    if (block.startMin < 0 || block.endMin > DAY_MINUTES || block.endMin <= block.startMin) errors.add('INVALID_RANGE');
+    if (block.startMin !== cursor) errors.add(block.startMin < cursor ? 'TIME_OVERLAP' : 'TIME_GAP');
+    cursor = block.endMin;
+  }
+  if (cursor !== DAY_MINUTES) errors.add('TIME_GAP');
+  return [...errors];
 }
 
+export function isPlan(value: unknown): value is Plan {
+  if (!value || typeof value !== 'object') return false;
+  const plan = value as Plan;
+  return plan.schemaVersion === 2 && isId(plan.planId)
+    && typeof plan.title === 'string' && Boolean(plan.title.trim()) && plan.title.length <= 80
+    && typeof plan.locale === 'string'
+    && typeof plan.createdAt === 'string' && Number.isFinite(Date.parse(plan.createdAt))
+    && typeof plan.updatedAt === 'string' && Number.isFinite(Date.parse(plan.updatedAt))
+    && validateBlocks(plan.blocks).length === 0 && plan.blocks.every(block => block.title.trim());
+}
+
+export function blankPlan(locale: Locale): Plan {
+  const now = new Date().toISOString();
+  return { schemaVersion: 2, planId: uid(), title: translate(locale, 'title.defaultPlan'), locale,
+    blocks: [{ id: uid(), startMin: 0, endMin: DAY_MINUTES, categoryId: 'unallocated', title: translate(locale, 'title.openBlock') }],
+    createdAt: now, updatedAt: now };
+}
+
+export function copyPlan(plan: Plan, title: string): Plan {
+  const now = new Date().toISOString();
+  return { ...plan, title: title.slice(0, 80), planId: uid(), createdAt: now, updatedAt: now,
+    blocks: plan.blocks.map(block => ({ ...block, id: uid() })) };
+}
+
+/** Slide a whole interior block while keeping both neighbours non-empty. */
+export function moveBlock(blocks: TimeBlock[], id: string, startMin: number): TimeBlock[] | null {
+  const index = blocks.findIndex(block => block.id === id);
+  const previous = blocks[index - 1];
+  const current = blocks[index];
+  const next = blocks[index + 1];
+  if (!previous || !current || !next || !Number.isInteger(startMin) || validateBlocks(blocks).length) return null;
+  const endMin = startMin + minutesOf(current);
+  if (startMin <= previous.startMin || endMin >= next.endMin) return null;
+  if (startMin === current.startMin) return blocks;
+  const result = blocks.slice();
+  result[index - 1] = { ...previous, endMin: startMin };
+  result[index] = { ...current, startMin, endMin };
+  result[index + 1] = { ...next, startMin: endMin };
+  return result;
+}
+
+export const wishParts = (text: string) => text.split(/[,，;；\n]+/).map(part => part.trim()).filter(Boolean);
+
 export function classifyLocally(text: string, locale: Locale = 'en-US'): Plan {
-  const raw = text.split(/[,，;；\n]+/).map((part) => part.trim()).filter(Boolean).slice(0, MAX_BLOCKS);
+  const raw = wishParts(text).slice(0, MAX_BLOCKS);
   const titles = raw.length ? raw : fallbackTitles[locale];
-  const minimumSleep = titles.some((title) => keywordMap[0]![1].test(title)) ? 0 : 480;
+  const minimumSleep = titles.length >= MAX_BLOCKS || titles.some((title) => keywordMap[0]![1].test(title)) ? 0 : 480;
   const available = DAY_MINUTES - minimumSleep;
   const base = Math.floor(available / titles.length);
   let cursor = 0;
@@ -320,7 +378,7 @@ export function planFromDraft(draft: unknown, sourceText: string, locale: Locale
     const record = raw as Record<string, unknown>;
     const allowed = ['title', 'categoryId', 'startMin', 'endMin', 'durationMin', 'confidence'];
     if (Object.keys(record).some((key) => !allowed.includes(key))) return null;
-    if (typeof record.title !== 'string' || record.title.length < 1 || record.title.length > 80 || !(record.categoryId as string in categories)) return null;
+    if (typeof record.title !== 'string' || record.title.length < 1 || record.title.length > 80 || !isCategory(record.categoryId)) return null;
     const startMin = typeof record.startMin === 'number' ? record.startMin : cursor;
     const endMin = typeof record.endMin === 'number' ? record.endMin : typeof record.durationMin === 'number' ? startMin + record.durationMin : NaN;
     if (!Number.isInteger(startMin) || !Number.isInteger(endMin) || startMin !== cursor) return null;
@@ -339,7 +397,7 @@ export function resizeSharedBoundary(blocks: TimeBlock[], index: number, nextBou
   const rounded = Math.round(nextBoundary / snap) * snap;
   const current = blocks[index];
   const next = blocks[index + 1];
-  if (!current || !next || current.endMin !== next.startMin || rounded <= current.startMin || rounded >= next.endMin) {
+  if (!Number.isInteger(rounded) || !current || !next || current.endMin !== next.startMin || rounded <= current.startMin || rounded >= next.endMin) {
     return { ok: false as const, code: 'TIME_OVERLAP', blocks };
   }
   const updated = blocks.map((block) => ({ ...block }));
@@ -424,6 +482,7 @@ export function splitBlock(blocks: TimeBlock[], id: string, snap = 5): { ok: tru
 }
 
 export function sanitizeForShare(plan: Plan): PublicPlan {
+  if (!isPlan(plan)) throw new Error('INVALID_PLAN');
   return {
     schemaVersion: 2,
     blocks: plan.blocks.map((block) => ({
@@ -482,4 +541,28 @@ export function comparisons(plan: Plan, locale: Locale = 'en-US'): Comparison[] 
     })
     .filter((item) => item.raw > 0)
     .sort((a, b) => b.raw - a.raw);
+}
+
+/** Only the public, versioned summary is importable. Ignore no private extras. */
+export function importSummary(value: unknown, locale: Locale): Plan | null {
+  if (!value || typeof value !== 'object') return null;
+  const summary = value as PublicPlan;
+  if (Object.keys(summary).some(key => !['schemaVersion', 'blocks', 'comparisonIds'].includes(key))
+    || summary.schemaVersion !== 2 || !Array.isArray(summary.blocks)
+    || !summary.blocks.length || summary.blocks.length > MAX_BLOCKS
+    || !Array.isArray(summary.comparisonIds) || summary.comparisonIds.length > 5
+    || summary.comparisonIds.some(id => !comparisonLedger.some(item => item.id === id))) return null;
+  let cursor = 0;
+  const blocks: TimeBlock[] = [];
+  for (const item of summary.blocks) {
+    if (!item || typeof item !== 'object'
+      || Object.keys(item).some(key => !['categoryId', 'minutes', 'colorToken'].includes(key))
+      || !isCategory(item.categoryId) || item.colorToken !== categories[item.categoryId].color
+      || !Number.isInteger(item.minutes) || item.minutes < 1 || cursor + item.minutes > DAY_MINUTES) return null;
+    blocks.push({ id: uid(), title: translate(locale, `cat.${item.categoryId}` as TranslationKey),
+      categoryId: item.categoryId, startMin: cursor, endMin: cursor + item.minutes });
+    cursor += item.minutes;
+  }
+  if (cursor !== DAY_MINUTES) return null;
+  return { ...blankPlan(locale), title: translate(locale, 'title.imported'), blocks };
 }
