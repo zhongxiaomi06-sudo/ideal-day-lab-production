@@ -9,7 +9,13 @@ const detectSystemLocale = (): Locale => {
   return system.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US';
 };
 
-const detectInitialLocale = (): Locale => APP_DEFAULT_LOCALE;
+const detectInitialLocale = (): Locale => {
+  try {
+    const saved = globalThis.localStorage?.getItem(STORAGE_KEY);
+    if (saved === 'zh-CN' || saved === 'en-US') return saved;
+  } catch { /* local preferences are optional */ }
+  return detectSystemLocale();
+};
 
 type I18nValue = {
   locale: Locale;
