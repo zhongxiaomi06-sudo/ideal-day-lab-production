@@ -1,16 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import type { TimeBlock, Plan, SbtiPersonality } from './domain';
 import {
-  DAY_MINUTES, categories, comparisons, deleteAsOpenTime, deleteBlock as removeBlock, analyzeSBTI, averagePlan,
+  DAY_MINUTES, MAX_BLOCKS, blankPlan, classifyLocally, copyPlan, isPlan, moveBlock, validateBlocks, wishParts, categories, comparisons, deleteAsOpenTime, deleteBlock as removeBlock, analyzeSBTI, averagePlan,
   formatTime, minutesOf, resizeSharedBoundary, samplePlan, sanitizeForShare, splitBlock,
 } from './domain';
-import { listPlans, removePlan, savePlan, setStorageMode, syncLocalToRemote } from './repository';
+import { useLibrary } from './useLibrary';
+import { Summary, Transfer } from './Transfer';
+import type { Account } from './Account';
 import { ProductionEazoAdapter } from './eazo';
 import { useI18n } from './i18n';
 import type { TranslationKey, TranslationVars } from './locales';
-import { useEazo } from '@eazo/sdk/react';
-import { auth } from '@eazo/sdk';
 import { sound } from './sound';
 
 type View = 'compose' | 'edit' | 'discover' | 'library';
@@ -18,6 +18,7 @@ type PersonaView = 'current' | 'history';
 type Notice = { key: TranslationKey; vars?: TranslationVars } | null;
 
 const host = new ProductionEazoAdapter();
+type AccountComponent = typeof import('./Account').default;
 
 const downloadJson = (name: string, value: unknown) => {
   const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }));
@@ -49,35 +50,8 @@ const IconCheck = () => (<svg {...iconProps}><path d="M4.5 12.5l5 5L19.5 6.5" />
 const IconWarn = () => (<svg {...iconProps}><path d="M12 4v10" /><path d="M12 18.5h.01" /></svg>);
 const IconSoundOn = () => (<svg {...iconProps}><path d="M4 9.5v5h3.5L12 18V6L7.5 9.5H4z" /><path d="M15.5 9a4.5 4.5 0 0 1 0 6" /><path d="M18 6.5a8 8 0 0 1 0 11" /></svg>);
 const IconSoundOff = () => (<svg {...iconProps}><path d="M4 9.5v5h3.5L12 18V6L7.5 9.5H4z" /><path d="M16 9l5 6M21 9l-5 6" /></svg>);
-const IconUser = () => (<svg {...iconProps}><circle cx="12" cy="8" r="3.5" /><path d="M5.5 20a6.5 6.5 0 0 1 13 0" /></svg>);
 const IconLock = () => (<svg {...iconProps}><rect x="5.5" y="10.5" width="13" height="9" rx="1" /><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" /></svg>);
 const IconUnlock = () => (<svg {...iconProps}><rect x="5.5" y="10.5" width="13" height="9" rx="1" /><path d="M8.5 10.5V8a3.5 3.5 0 0 1 6.8-1.2" /></svg>);
-
-/* ── signed-in account chip ──────────────────────────────────────── */
-
-function AccountButton() {
-  const { t } = useI18n();
-  const user = useEazo((state) => state.auth.user);
-  const loading = useEazo((state) => state.auth.loading);
-
-  if (loading) return <span className="account-btn account-loading" aria-hidden="true" />;
-  if (!user) {
-    return (
-      <button type="button" className="account-btn" aria-label={t('auth.signInAria')} title={t('auth.signInAria')} onClick={() => auth.showLogin()}>
-        <IconUser /><span>{t('auth.signIn')}</span>
-      </button>
-    );
-  }
-  return (
-    <div className="account-chip">
-      {user.avatarUrl
-        ? <img className="account-avatar" src={user.avatarUrl} alt="" />
-        : <span className="account-avatar">{user.name?.slice(0, 1).toUpperCase() ?? 'U'}</span>}
-      <span className="account-name">{user.name ?? user.email}</span>
-      <button type="button" className="account-signout" aria-label={t('auth.signOut')} title={t('auth.signOut')} onClick={() => void auth.logout()}>×</button>
-    </div>
-  );
-}
 
 /* ── brand ────────────────────────────────────────────────────────── */
 
@@ -148,50 +122,94 @@ function PersonaCard({ reading, t }: { reading: SbtiPersonality; t: T }) {
 }
 
 export function App() {
+  const { t, locale, setLocale } = useI18n();
+  const [AccountControl, setControl] = useState<AccountComponent | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState(false);
+  const connect = async () => {
+    setConnecting(true);
+    setConnectError(false);
+    try {
+      const { default: Control } = await import('./Account');
+      setControl(() => Control);
+    } catch { setConnectError(true); }
+    finally { setConnecting(false); }
+  };
+  const [account, setAccount] = useState<Account | null>(null);
+  const [cloud, setCloud] = useState(false);
+  const [soundOn, setSoundOn] = useState(!sound.muted);
+  const onChange = useCallback((next: Account | null) => {
+    setAccount(next);
+    setCloud(false);
+  }, []);
+  return <div className="app-shell">
+    <a className="skip-link" href="#main">{t('nav.skip')}</a>
+    <header className="topbar">
+      <Logo />
+      <div className="topbar-right">
+        {AccountControl ? <AccountControl onChange={onChange} /> : <button className="account-btn"
+          disabled={connecting} onClick={() => void connect()}>{t(connecting ? 'store.loading' : 'store.connect')}</button>}
+        <button className="locale-btn" aria-label={t('lang.label')} onClick={() => setLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')}>
+          {locale === 'zh-CN' ? 'EN' : 'ZH'}
+        </button>
+        <button className="sound-btn" aria-label={soundOn ? t('sound.offAria') : t('sound.onAria')}
+          aria-pressed={soundOn} onClick={() => setSoundOn(!sound.toggle())}>
+          {soundOn ? <IconSoundOn /> : <IconSoundOff />}
+        </button>
+      </div>
+    </header>
+    {connectError && <p role="alert" className="store-error">{t('store.NETWORK')}</p>}
+    <Workspace key={JSON.stringify([account?.id, cloud])} account={account} cloud={cloud} switchScope={() => setCloud(!cloud)} />
+  </div>;
+}
+
+function Workspace({ account, cloud, switchScope }: { account: Account | null; cloud: boolean; switchScope: () => void }) {
   const { locale, t } = useI18n();
   const [view, setView] = useState<View>('compose');
   const [plan, setPlan] = useState<Plan | null>(null);
-  const [savedPlans, setSavedPlans] = useState<Plan[]>([]);
+  const [wishes, setWishes] = useState('');
+  const [wishError, setWishError] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [snap, setSnap] = useState(5);
-  const [notice, setNotice] = useState<Notice>({ key: 'notice.ready' });
+  const [notice, setNotice] = useState<Notice>(null);
   const [history, setHistory] = useState<TimeBlock[][]>([]);
   const [future, setFuture] = useState<TimeBlock[][]>([]);
-  const [lastDeleted, setLastDeleted] = useState<Plan | null>(null);
-  const [posDrag, setPosDrag] = useState<{ id: string; from: TimeBlock[]; offset: number } | null>(null);
+  const drag = useRef<{ id: string; from: TimeBlock[]; x: number; start: number; pointer: number } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [durMin, setDurMin] = useState(60);
-  const pressRef = useRef<{ timer: number; interval: number; alive: { value: boolean }; from: TimeBlock[] } | null>(null);
-  const [soundOn, setSoundOn] = useState(!sound.muted);
+  const pressRef = useRef<{ timer: number; from: TimeBlock[]; pointer: number } | null>(null);
   const [personaView, setPersonaView] = useState<PersonaView>('current');
-  const authUser = useEazo((state) => state.auth.user);
-  const authLoading = useEazo((state) => state.auth.loading);
+  const library = useLibrary(account?.id ?? null, cloud, key => { setNotice({ key }); sound.play('success'); });
+  const { plans: savedPlans, lastDeleted, busy, error } = library;
+  const target = account ? `${account.label} · ${t(cloud ? 'store.cloud' : 'store.local')}` : t('store.guest');
+  const active = useRef(true);
+  const planRef = useRef<Plan | null>(null);
+  planRef.current = plan;
+  const saved = savedPlans.find(item => item.planId === plan?.planId);
+  const dirty = plan && (!saved || saved.title !== plan.title || JSON.stringify(saved.blocks) !== JSON.stringify(plan.blocks));
+  const mayReplace = () => !dirty || window.confirm(t('compose.dirty'));
 
-  // Sign-in sync: push local plans to the account, then read/write remotely.
-  // Sign-out: drop back to the local store.
-  useEffect(() => {
-    if (authLoading) return;
-    if (authUser) {
-      setStorageMode('remote');
-      void syncLocalToRemote()
-        .then(() => listPlans())
-        .then(setSavedPlans)
-        .catch(() => setNotice({ key: 'notice.libraryUnavailable' }));
-    } else {
-      setStorageMode('local');
-      void listPlans().then(setSavedPlans).catch(() => setNotice({ key: 'notice.libraryUnavailable' }));
-    }
-  }, [authUser, authLoading]);
-
-  useEffect(() => { void listPlans().then(setSavedPlans).catch(() => setNotice({ key: 'notice.libraryUnavailable' })); }, []);
-  useEffect(() => { host.requestResize(document.documentElement.scrollHeight); }, [view, plan]);
-  // The day bar fits the whole editor on one screen: drop the visible
-  // scrollbar indicator while editing (scrolling itself still works).
-  useEffect(() => {
-    const root = document.documentElement;
-    root.classList.toggle('hide-scrollbar', view === 'edit');
-    return () => root.classList.remove('hide-scrollbar');
+  const stopPress = () => {
+    const press = pressRef.current;
+    if (press) window.clearTimeout(press.timer);
+    pressRef.current = null;
+    return press;
+  };
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; stopPress(); drag.current = null; };
+  }, []);
+  useLayoutEffect(() => {
+    document.querySelector<HTMLElement>('#main')?.focus({ preventScroll: true });
+    document.querySelector('.app-shell')?.scrollTo(0, 0);
   }, [view]);
-
+  useEffect(() => { host.requestResize(document.documentElement.scrollHeight); }, [view, plan]);
+  useLayoutEffect(() => {
+    if (error) document.querySelector<HTMLElement>('.store-error[tabindex]')?.focus();
+    else if (notice && ['notice.saved', 'store.cloudSaved', 'store.restored', 'store.removed', 'notice.shareFallback', 'notice.shared', 'edit.invalid'].includes(notice.key)) {
+      document.querySelector('.live-region')?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [error, notice]);
   const total = useMemo(() => plan?.blocks.reduce((sum, block) => sum + minutesOf(block), 0) ?? 0, [plan]);
   const openMinutes = useMemo(() => plan?.blocks.filter((block) => block.categoryId === 'unallocated').reduce((sum, block) => sum + minutesOf(block), 0) ?? 0, [plan]);
   const insights = useMemo(() => plan ? comparisons(plan, locale).slice(0, 5) : [], [plan, locale]);
@@ -199,103 +217,112 @@ export function App() {
   const historyPlan = useMemo(() => savedPlans.length > 0 ? averagePlan(savedPlans) : null, [savedPlans]);
   const historyPersonality = useMemo(() => historyPlan ? analyzeSBTI(historyPlan) : null, [historyPlan]);
   const historyInsights = useMemo(() => historyPlan ? comparisons(historyPlan, locale).slice(0, 5) : [], [historyPlan, locale]);
-  const conserved = total === DAY_MINUTES;
+  const errors = plan ? validateBlocks(plan.blocks) : [];
+  const conserved = total === DAY_MINUTES && !errors.length;
+  const valid = conserved && isPlan(plan);
   // The day is time-conserved by design; "writing the day" means leaving no
   // open (unallocated) minutes — that is when the portrait unlocks.
-  const unlocked = conserved && openMinutes === 0;
+  const unlocked = valid && openMinutes === 0;
 
-  const createSample = () => {
-    const next = samplePlan(locale);
+  const openDay = (next: Plan, key: TranslationKey) => {
+    if (!mayReplace()) return;
+    stopPress();
+    drag.current = null;
+    setEditingId(null);
     setPlan(next);
     setHistory([]);
     setFuture([]);
-    setNotice({ key: 'notice.sampleReady' });
-    return next;
-  };
-
-  const startDay = () => {
-    createSample();
+    setNotice({ key });
+    setPersonaView('current');
     setView('edit');
+    library.clearError();
     sound.play('enter');
   };
 
+  const startDay = () => openDay(samplePlan(locale), 'notice.sampleReady');
+  const buildWishes = () => {
+    const parts = wishParts(wishes);
+    if (!parts.length || parts.length > MAX_BLOCKS || parts.some(part => part.length > 80)) {
+      setWishError(true);
+      return;
+    }
+    openDay(classifyLocally(wishes, locale), 'notice.localClassified');
+  };
+
   const commit = (blocks: TimeBlock[], message: Notice) => {
-    if (!plan) return;
+    if (!plan || blocks === plan.blocks || validateBlocks(blocks).length) return;
+    if (error?.operation.kind === 'save') library.clearError();
     setHistory((items) => [...items.slice(-49), plan.blocks]);
     setFuture([]);
     setPlan({ ...plan, blocks, updatedAt: new Date().toISOString() });
     setNotice(message);
   };
 
-  // Hold-to-repeat stepper: every step updates the plan live, and the whole
-  // press collapses into a single undo entry (same pattern as the drag strip).
-  // The tick sound is decided outside the updater: React batches queued
-  // functional updates into one render pass, so playing inside the updater
-  // would collapse several fast steps into a single tick.
-  const planRef = useRef<Plan | null>(null);
-  planRef.current = plan;
-  const draftAdjust = (index: number, delta: number) => {
+  // One gesture creates one undo point, including hold-to-repeat.
+  const previewBlocks = (blocks: TimeBlock[]) => {
     const current = planRef.current;
-    if (!current) return;
-    const block = current.blocks[index];
-    if (!block) return;
-    const result = resizeSharedBoundary(current.blocks, index, block.endMin + delta, snap);
-    if (!result.ok) return;
+    if (!current || blocks === current.blocks) return;
+    const next = { ...current, blocks, updatedAt: new Date().toISOString() };
+    planRef.current = next;
+    setPlan(next);
     sound.play('step');
-    setPlan((latest) => {
-      if (!latest) return latest;
-      const lb = latest.blocks[index];
-      if (!lb) return latest;
-      const lr = resizeSharedBoundary(latest.blocks, index, lb.endMin + delta, snap);
-      if (!lr.ok) return latest;
-      return { ...latest, blocks: lr.blocks, updatedAt: new Date().toISOString() };
-    });
+  };
+  const finishGesture = (from: TimeBlock[], cancel: boolean) => {
+    const current = planRef.current;
+    if (!current || !current.blocks.some((block, index) => block.startMin !== from[index]?.startMin)) return;
+    if (cancel) {
+      planRef.current = { ...current, blocks: from };
+      setPlan(planRef.current);
+      return;
+    }
+    setHistory(items => [...items.slice(-49), from]);
+    setFuture([]);
+    setNotice({ key: 'notice.blockUpdated' });
+  };
+  useEffect(() => {
+    const cancel = () => {
+      const from = stopPress()?.from ?? drag.current?.from;
+      drag.current = null;
+      if (from) finishGesture(from, true);
+    };
+    window.addEventListener('blur', cancel);
+    return () => window.removeEventListener('blur', cancel);
+  }, []);
+
+  const step = (index: number, dir: 1 | -1, keyboard: boolean) => {
+    const current = planRef.current;
+    const block = current?.blocks[index];
+    if (!current || !block) return;
+    const result = resizeSharedBoundary(current.blocks, index, block.endMin + dir * snap, 1);
+    if (!result.ok) return;
+    if (keyboard) {
+      commit(result.blocks, { key: 'notice.boundaryMoved', vars: { n: snap } });
+      sound.play('step');
+    } else previewBlocks(result.blocks);
   };
 
   const onStepDown = (event: ReactPointerEvent<HTMLButtonElement>, index: number, dir: 1 | -1) => {
-    if (event.button !== 0 || !plan) return;
-    const block = plan.blocks[index];
-    if (!block) return;
-    const dur = minutesOf(block);
-    const isLast = index === plan.blocks.length - 1;
-    if (isLast || (dir === -1 && dur <= snap)) return;
+    if (event.button !== 0 || !plan || pressRef.current || drag.current) return;
     event.preventDefault();
     setEditingId(null);
-    draftAdjust(index, dir * snap);
-    const alive = { value: true };
-    const from = plan.blocks;
-    const timer = window.setTimeout(() => {
-      if (!alive.value) return;
-      let delay = 90;
-      const loop = () => {
-        if (!alive.value) return;
-        draftAdjust(index, dir * snap);
-        delay = Math.max(45, Math.round(delay * 0.8));
-        pressRef.current!.interval = window.setTimeout(loop, delay);
-      };
-      pressRef.current!.interval = window.setTimeout(loop, delay);
-    }, 300);
-    pressRef.current = { timer, interval: 0, alive, from };
-    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* noop */ }
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const press = { timer: 0, from: plan.blocks, pointer: event.pointerId };
+    pressRef.current = press;
+    step(index, dir, false);
+    let delay = 100;
+    const repeat = () => {
+      if (pressRef.current !== press) return;
+      step(index, dir, false);
+      press.timer = window.setTimeout(repeat, delay);
+      delay = Math.max(45, Math.round(delay * .8));
+    };
+    press.timer = window.setTimeout(repeat, 360);
   };
 
   const onStepUp = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    const press = pressRef.current;
-    if (!press) return;
-    pressRef.current = null;
-    press.alive.value = false;
-    window.clearTimeout(press.timer);
-    window.clearTimeout(press.interval);
-    try { event.currentTarget.releasePointerCapture?.(event.pointerId); } catch { /* noop */ }
-    if (!plan) return;
-    const changed = plan.blocks.some((block, i) => {
-      const before = press.from[i];
-      return !before || block.startMin !== before.startMin || block.endMin !== before.endMin;
-    });
-    if (!changed) return;
-    setHistory((items) => [...items.slice(-49), press.from]);
-    setFuture([]);
-    setNotice({ key: 'notice.boundaryMoved', vars: { n: snap } });
+    if (event.pointerId !== pressRef.current?.pointer) return;
+    const press = stopPress();
+    if (press) finishGesture(press.from, event.type === 'pointercancel');
   };
 
   const startEdit = (block: TimeBlock) => {
@@ -309,14 +336,18 @@ export function App() {
     if (index < 0) return;
     const block = plan.blocks[index];
     if (!block) return;
-    const target = Math.min(Math.max(Math.round((durMin || 0) / snap) * snap, snap), DAY_MINUTES - snap);
+    if (!Number.isInteger(durMin) || durMin < 1 || durMin > DAY_MINUTES) {
+      setNotice({ key: 'edit.invalid' });
+      return;
+    }
+    const target = durMin;
     const delta = target - minutesOf(block);
     setEditingId(null);
     if (delta === 0) return;
     // Grow: borrow from the next block first, then the previous one.
     // Shrink: hand the surplus to the next block, or the previous one when last.
-    let result = resizeSharedBoundary(plan.blocks, index, block.endMin + delta, snap);
-    if (!result.ok && index > 0) result = resizeSharedBoundary(plan.blocks, index - 1, block.startMin - delta, snap);
+    let result = resizeSharedBoundary(plan.blocks, index, block.endMin + delta, 1);
+    if (!result.ok && index > 0) result = resizeSharedBoundary(plan.blocks, index - 1, block.startMin - delta, 1);
     if (!result.ok) { sound.play('warn'); setNotice({ key: 'notice.overlap' }); return; }
     commit(result.blocks, { key: 'notice.boundaryMoved', vars: { n: Math.abs(delta) } });
     sound.play('apply');
@@ -339,58 +370,40 @@ export function App() {
     sound.play('split');
   };
 
-  const moveBlockTo = (id: string, next: number) => {
-    if (!plan) return;
-    commit(plan.blocks.map((block) => {
-      if (block.id !== id) return block;
-      const dur = block.endMin - block.startMin;
-      return { ...block, startMin: next, endMin: next + dur };
-    }), { key: 'notice.blockUpdated' });
-  };
-
   const onPosDown = (event: ReactPointerEvent<HTMLElement>, block: TimeBlock) => {
-    if (!plan || event.button !== 0) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    setPosDrag({ id: block.id, from: plan.blocks, offset: event.clientX - rect.left });
+    if (!plan || event.button !== 0 || drag.current || pressRef.current) return;
+    if (block.startMin === 0 || block.endMin === DAY_MINUTES) { setNotice({ key: 'edit.anchored' }); return; }
+    drag.current = { id: block.id, from: plan.blocks, x: event.clientX, start: block.startMin, pointer: event.pointerId };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const onPosMove = (event: ReactPointerEvent<HTMLElement>, block: TimeBlock) => {
-    if (!posDrag || posDrag.id !== block.id || !plan) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const dur = block.endMin - block.startMin;
-    const raw = ((event.clientX - posDrag.offset - rect.left) / rect.width) * DAY_MINUTES;
-    const snapped = Math.round(raw / snap) * snap;
-    const next = Math.min(Math.max(0, snapped), DAY_MINUTES - dur);
+    const gesture = drag.current;
+    if (!gesture || gesture.id !== block.id || event.pointerId !== gesture.pointer) return;
+    const width = event.currentTarget.getBoundingClientRect().width;
+    if (!width) return;
+    const delta = Math.round((event.clientX - gesture.x) * DAY_MINUTES / width / snap) * snap;
+    const next = gesture.start + delta;
     if (next === block.startMin) return;
-    sound.play('step');
-    setPlan((current) => current && {
-      ...current,
-      blocks: current.blocks.map((item) => item.id === block.id ? { ...item, startMin: next, endMin: next + dur } : item),
-    });
+    const moved = moveBlock(gesture.from, block.id, next);
+    if (moved) previewBlocks(moved);
+    else setNotice({ key: 'notice.overlap' });
   };
 
   const onPosUp = (event: ReactPointerEvent<HTMLElement>) => {
-    if (!posDrag || !plan) return;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
-    const changed = plan.blocks.some((block, index) => block.startMin !== posDrag.from[index]?.startMin);
-    setPosDrag(null);
-    if (!changed) return;
-    setHistory((items) => [...items.slice(-49), posDrag.from]);
-    setFuture([]);
-    setNotice({ key: 'notice.blockUpdated' });
+    const gesture = drag.current;
+    if (!gesture || gesture.pointer !== event.pointerId) return;
+    drag.current = null;
+    finishGesture(gesture.from, event.type === 'pointercancel');
   };
 
   const onPosKey = (event: ReactKeyboardEvent<HTMLElement>, block: TimeBlock) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    if (!plan || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
     event.preventDefault();
-    if (!plan) return;
-    const dir = event.key === 'ArrowRight' ? 1 : -1;
-    const dur = block.endMin - block.startMin;
-    const next = Math.min(Math.max(0, block.startMin + dir * snap), DAY_MINUTES - dur);
-    if (next === block.startMin) return;
-    moveBlockTo(block.id, next);
+    const next = block.startMin + (['ArrowRight', 'ArrowUp'].includes(event.key) ? snap : -snap);
+    const moved = moveBlock(plan.blocks, block.id, next);
+    if (!moved) { setNotice({ key: 'notice.overlap' }); sound.play('warn'); return; }
+    commit(moved, { key: 'notice.blockUpdated' });
     sound.play('step');
   };
 
@@ -430,19 +443,19 @@ export function App() {
     sound.play('redo');
   };
 
-  const save = async () => {
-    if (!plan) return;
-    const result = await savePlan(plan);
-    if (!result.ok) { sound.play('warn'); setNotice({ key: 'notice.libraryFull' }); setView('library'); return; }
-    setSavedPlans(await listPlans());
-    setNotice({ key: 'notice.saved' });
-    sound.play('success');
+  const save = () => {
+    if (!valid || !plan) { library.clearError(); setNotice({ key: 'edit.invalid' }); return; }
+    setNotice(null);
+    void library.execute({ kind: 'save', plan: { ...plan, updatedAt: new Date().toISOString() } });
   };
 
   const sharePlan = async () => {
-    if (!plan) return;
+    if (!plan || !valid || sharing) return;
+    setSharing(true);
     const publicData = sanitizeForShare(plan);
     const result = await host.share({ appId: 'ideal-day-lab', schemaVersion: 2, publicData: publicData as unknown as Record<string, unknown> });
+    if (!active.current) return;
+    setSharing(false);
     if (result.ok) { setNotice({ key: 'notice.shared' }); sound.play('success'); }
     else {
       downloadJson('my-ideal-day.private-safe.json', publicData);
@@ -451,89 +464,86 @@ export function App() {
     }
   };
 
-  const duplicate = async (item: Plan) => {
-    const copy = { ...item, planId: crypto.randomUUID(), title: `${item.title} — ${t('library.remix')}`, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-    const result = await savePlan(copy);
-    if (!result.ok) { setNotice({ key: 'notice.remixFull' }); return; }
-    setSavedPlans(await listPlans());
-    setNotice({ key: 'notice.remixed' });
-  };
-
   const goto = (target: View) => {
-    if ((target === 'edit' || target === 'discover') && !plan) {
-      createSample();
-      setView(target);
-      return;
-    }
+    if (target === 'edit' && !plan) { startDay(); return; }
+    const from = stopPress()?.from ?? drag.current?.from;
+    drag.current = null;
+    if (from) finishGesture(from, true);
+    setEditingId(null);
+    setNotice(null);
     setView(target);
   };
 
-  const openSaved = (item: Plan) => {
-    setPlan(item);
-    setHistory([]);
-    setFuture([]);
-    setView('edit');
-    setNotice({ key: 'notice.openedPlan' });
-  };
-
   return (
-    <div className="app-shell">
-      <a className="skip-link" href="#main">{t('nav.skip')}</a>
-      <header className="topbar">
-        <Logo />
-        <div className="topbar-right">
-          <AccountButton />
-          <button
-            className="sound-btn"
-            aria-label={soundOn ? t('sound.offAria') : t('sound.onAria')}
-            aria-pressed={soundOn}
-            title={soundOn ? t('sound.offAria') : t('sound.onAria')}
-            onClick={() => setSoundOn(!sound.toggle())}
-          >
-            {soundOn ? <IconSoundOn /> : <IconSoundOff />}
-          </button>
-        </div>
-      </header>
-
+    <>
       <nav className="nav-pill" aria-label={t('nav.main')} data-el="main-nav">
         <button aria-label={t('nav.startAria')} className={view === 'compose' ? 'active' : ''} onClick={() => goto('compose')}><span className="nav-glyph" aria-hidden="true">✦</span><span className="nav-label">{t('nav.start')}</span></button>
         <button aria-label={t('nav.dayAria')} className={view === 'edit' ? 'active' : ''} onClick={() => goto('edit')}><span className="nav-glyph" aria-hidden="true">◴</span><span className="nav-label">{t('nav.day')}</span></button>
         <button aria-label={t('nav.libraryAria', { n: savedPlans.length })} className={view === 'library' ? 'active' : ''} onClick={() => goto('library')}><span className="nav-glyph" aria-hidden="true">▣</span><span className="nav-label">{t('nav.library')}</span>{savedPlans.length > 0 && <span className="nav-count">{savedPlans.length}</span>}</button>
       </nav>
 
-      <main id="main" tabIndex={-1}>
-        <p className="live-region" role="status" aria-live="polite">{notice ? t(notice.key, notice.vars) : ''}</p>
+      <main id="main" tabIndex={-1} onKeyDown={event => {
+        if (view !== 'edit' || !(event.metaKey || event.ctrlKey) || event.altKey
+          || (event.target as Element).closest('input,select,textarea,[contenteditable]')) return;
+        const key = event.key.toLowerCase();
+        if (key !== 'z' && key !== 'y') return;
+        event.preventDefault();
+        if (key === 'y' || event.shiftKey) redo();
+        else undo();
+      }}>
+        <div className="scope">
+          <span>{target}</span>
+          {account && <button disabled={busy} onClick={() => { if (mayReplace()) switchScope(); }}>
+            {t(cloud ? 'store.switchLocal' : 'store.switchCloud')}
+          </button>}
+        </div>
+        <p className="live-region" role="status" aria-live="polite">{busy ? t('store.loading') : notice ? t(notice.key, notice.vars) : ''}</p>
+        {error && <div className="store-error" role="alert" tabIndex={-1}>
+          <p>{target} · {t(`store.${error.code}`)}</p>
+          {error.code === 'CONFLICT' && error.operation.kind !== 'delete'
+            ? <button onClick={library.saveConflictCopy}>{t('library.recover')}</button>
+            : <button onClick={error.operation.kind === 'save' ? save : library.retry}>{t('store.retry')}</button>}
+          <button onClick={library.clearError}>{t('store.close')}</button>
+        </div>}
 
         <div className="view" key={view}>
         {view === 'compose' && (
-          <section
-            className="hero"
-            data-el="landing-enter"
-            role="button"
-            tabIndex={0}
-            aria-label={t('compose.start')}
-            onClick={startDay}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); startDay(); }
-            }}
-          >
-            <div className="clock-art" aria-hidden="true"><i className="hand" /><i className="hub">24H</i></div>
-            <h1>{t('compose.heroTitle')}</h1>
-            <div className="tap-dots" aria-hidden="true"><i /><i /><i /></div>
-          </section>
+          <div className="start-grid">
+            <section className="hero" data-el="landing-enter">
+              <div className="clock-art" aria-hidden="true"><i className="hand" /><i className="hub">24H</i></div>
+              <h1>{t('compose.heroTitle')}</h1>
+              <button aria-label={t('compose.start')} onClick={startDay}>{t('compose.sample')} <IconArrow /></button>
+            </section>
+            <section className="wishes">
+              <p className="kicker">{t('compose.kicker')}</p>
+              <h2><label htmlFor="wishes">{t('compose.describe')}</label></h2>
+              <textarea id="wishes" rows={4} value={wishes} maxLength={2000}
+                onChange={event => { setWishes(event.target.value); setWishError(false); }} placeholder={t('compose.example')} />
+              <p>{t('compose.wishHint')}</p>
+              {wishError && <p role="alert">{t('compose.invalid')}</p>}
+              <button className="accent" onClick={buildWishes}>{t('compose.create')}</button>
+              <button className="start-blank" onClick={() => openDay(blankPlan(locale), 'edit.positionHint')}>{t('compose.blank')}</button>
+              {new URLSearchParams(location.search).has('remix') && <p>{t('share.received')}</p>}
+              <button onClick={() => goto('library')}>{t('import.choose')}</button>
+            </section>
+          </div>
         )}
 
         {view === 'edit' && plan && (
           <section className="ed-workspace" data-el="day-editor">
             <div className="ed-head">
               <div className="ed-title">
-                <p className="kicker">{t('edit.kicker')}</p>
-                <input className="ed-title-input" aria-label={t('edit.titleAria')} value={plan.title} maxLength={80} onChange={(event) => setPlan({ ...plan, title: event.target.value })} />
+                <p className="kicker">{dirty ? t('edit.unsaved') : t('edit.kicker')}</p>
+                <textarea rows={1} className="ed-title-input" aria-label={t('edit.titleAria')} value={plan.title} maxLength={80} aria-invalid={!plan.title.trim()} onChange={(event) => {
+                  if (error?.operation.kind === 'save') library.clearError();
+                  setNotice(null);
+                  setPlan({ ...plan, title: event.target.value.replace(/[\r\n]/g, ' ') });
+                }} />
               </div>
               <div className="ed-tools">
                 <button className="ed-icon-btn" aria-label={t('edit.undo')} disabled={!history.length} onClick={undo}><IconUndo /></button>
                 <button className="ed-icon-btn" aria-label={t('edit.redo')} disabled={!future.length} onClick={redo}><IconRedo /></button>
-                <button className="ed-save" onClick={() => void save()}>{t('edit.save')}</button>
+                <button className="ed-save" disabled={busy} onClick={save}>{t('edit.save')}</button>
                 <button className="ed-persona" aria-label={unlocked ? t('edit.personaAria') : t('edit.personaLock')} disabled={!unlocked} onClick={() => { setPersonaView('current'); setView('discover'); sound.play('success'); }}>{unlocked ? <IconUnlock /> : <IconLock />}{unlocked ? t('edit.personaBtn') : t('edit.personaLockShort')}</button>
               </div>
             </div>
@@ -545,13 +555,14 @@ export function App() {
                 <div className="ed-progress" role="img" aria-label={t('edit.statusOk')}><i style={{ width: `${Math.min(100, total / DAY_MINUTES * 100)}%` }} /></div>
               </div>
               <div className="ed-dash-stats">
-                <div><IconClock /><span>{t('edit.scheduled')}</span><strong>{durationText(total, t)}</strong></div>
+                <div><IconClock /><span>{t('edit.scheduled')}</span><strong>{durationText(total - openMinutes, t)}</strong></div>
                 <div><IconOpen /><span>{t('edit.open')}</span><strong>{durationText(openMinutes, t)}</strong></div>
-                <div><IconOverlap /><span>{t('edit.overlap')}</span><strong>0</strong></div>
+                <div><IconOverlap /><span>{t('edit.overlap')}</span><strong>{errors.includes('TIME_OVERLAP') ? '!' : '0'}</strong></div>
                 <div className={conserved ? 'ok' : ''}>{conserved ? <IconCheck /> : <IconWarn />}<span>{t('edit.status')}</span><strong>{conserved ? t('edit.statusOk') : t('edit.statusFix')}</strong></div>
               </div>
             </div>
 
+            <p className="position-help">{t('edit.total', { n: total })} · {t('edit.positionHint')}</p>
             <div className="ed-toolbar">
               <h2>{t('edit.heading')}</h2>
               <label>{t('edit.snap')}<select value={snap} onChange={(event) => setSnap(Number(event.target.value))}>
@@ -565,29 +576,35 @@ export function App() {
             <div className="ed-list" data-el="day-sliders">
               {plan.blocks.map((block, index) => {
                 const isLast = index === plan.blocks.length - 1;
+                const fixed = index === 0 || isLast;
                 const dur = minutesOf(block);
                 return (
                   <article key={block.id} className="ed-card">
                     <div className="ed-card-main">
                       <span className="ed-idx" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
                       <span className="ed-stripe" style={{ background: categories[block.categoryId].color }} aria-hidden="true" />
-                      <input className="ed-card-title" aria-label={`${index + 1}. ${t('edit.titleAria')}`} value={block.title} maxLength={80} onChange={(event) => updateBlock(block.id, { title: event.target.value })} />
+                      <textarea rows={1} className="ed-card-title" aria-label={`${index + 1}. ${t('edit.titleAria')}`} value={block.title} aria-invalid={!block.title.trim()} maxLength={80} onChange={(event) => updateBlock(block.id, { title: event.target.value.replace(/[\r\n]/g, ' ') })} />
                     </div>
                     <div className="ed-card-meta">
                       <span className="ed-chip">
                         <i style={{ background: categories[block.categoryId].color }} aria-hidden="true" />
-                        <select aria-label={`${block.title} · ${t('nav.day')}`} value={block.categoryId} onChange={(event) => updateBlock(block.id, { categoryId: event.target.value as TimeBlock['categoryId'] })}>
+                        <select aria-label={`${block.title} · ${t('nav.day')}`} value={block.categoryId} onChange={(event) => {
+                          const categoryId = event.target.value as TimeBlock['categoryId'];
+                          const autoTitle = block.title === t('title.openBlock') || block.title === t(`cat.${block.categoryId}` as TranslationKey);
+                          updateBlock(block.id, { categoryId, ...(autoTitle ? { title: t(`cat.${categoryId}` as TranslationKey) } : {}) });
+                        }}>
                           {Object.entries(categories).map(([id]) => <option key={id} value={id}>{t(`cat.${id}` as TranslationKey)}</option>)}
                         </select>
                       </span>
                       <span className="ed-time">{formatTime(block.startMin)}–{formatTime(block.endMin)}</span>
                     </div>
-                    <div className="ed-time-row">
+                    <div className={editingId === block.id ? 'ed-time-row is-editing' : 'ed-time-row'}>
                       <button className="ed-stepper" aria-label={t('edit.shortenAria', { title: block.title, n: snap })} disabled={isLast || dur <= snap}
-                        onPointerDown={(event) => onStepDown(event, index, -1)} onPointerUp={onStepUp} onPointerCancel={onStepUp}><IconMinus /></button>
+                        onPointerDown={(event) => onStepDown(event, index, -1)} onPointerUp={onStepUp} onPointerCancel={onStepUp}
+                        onLostPointerCapture={onStepUp} onClick={event => { if (event.detail === 0) step(index, -1, true); }}><IconMinus /></button>
                       {editingId === block.id ? (
                         <div className="ed-dur-edit">
-                          <input type="number" inputMode="numeric" autoFocus min={snap} max={DAY_MINUTES - snap} step={snap}
+                          <input type="number" inputMode="numeric" autoFocus min={1} max={DAY_MINUTES} step={1}
                             aria-label={t('edit.durAria', { title: block.title })} value={durMin}
                             onChange={(event) => setDurMin(Math.max(0, Number(event.target.value) || 0))}
                             onKeyDown={(event) => { if (event.key === 'Enter') applyExact(block.id); if (event.key === 'Escape') { setEditingId(null); sound.play('cancel'); } }} />
@@ -596,34 +613,38 @@ export function App() {
                           <button className="ed-dur-cancel" onClick={() => { setEditingId(null); sound.play('cancel'); }}>{t('edit.durCancel')}</button>
                         </div>
                       ) : (
-                        <button type="button" className="ed-time-big" aria-label={t('edit.durAria', { title: block.title })} title={t('edit.durAria', { title: block.title })} onClick={() => startEdit(block)}>
+                        <button type="button" className="ed-time-big" disabled={plan.blocks.length === 1} aria-label={t('edit.durAria', { title: block.title })} title={t('edit.durAria', { title: block.title })} onClick={() => startEdit(block)}>
                           <strong>{formatTime(block.startMin)}–{formatTime(block.endMin)}</strong>
                           <span>{durationText(dur, t)}</span>
                         </button>
                       )}
-                      <button className="ed-stepper" aria-label={t('edit.extendAria', { title: block.title, n: snap })} disabled={isLast}
-                        onPointerDown={(event) => onStepDown(event, index, 1)} onPointerUp={onStepUp} onPointerCancel={onStepUp}><IconPlus /></button>
+                      <button className="ed-stepper" aria-label={t('edit.extendAria', { title: block.title, n: snap })} disabled={isLast || minutesOf(plan.blocks[index + 1]!) <= snap}
+                        onPointerDown={(event) => onStepDown(event, index, 1)} onPointerUp={onStepUp} onPointerCancel={onStepUp}
+                        onLostPointerCapture={onStepUp} onClick={event => { if (event.detail === 0) step(index, 1, true); }}><IconPlus /></button>
                     </div>
                     <div
                       className="ed-card-pos"
                       role="slider"
-                      tabIndex={0}
+                      tabIndex={fixed ? -1 : 0}
+                      aria-disabled={fixed}
+                      title={fixed ? t('edit.anchored') : t('edit.positionHint')}
                       aria-label={t('edit.posAria', { title: block.title, start: formatTime(block.startMin), end: formatTime(block.endMin) })}
-                      aria-valuemin={0}
-                      aria-valuemax={DAY_MINUTES}
+                      aria-valuemin={fixed ? block.startMin : plan.blocks[index - 1]!.startMin + 1}
+                      aria-valuemax={fixed ? block.startMin : plan.blocks[index + 1]!.endMin - dur - 1}
                       aria-valuenow={block.startMin}
                       aria-valuetext={`${formatTime(block.startMin)}–${formatTime(block.endMin)}`}
                       onPointerDown={(event) => onPosDown(event, block)}
                       onPointerMove={(event) => onPosMove(event, block)}
                       onPointerUp={onPosUp}
                       onPointerCancel={onPosUp}
+                      onLostPointerCapture={onPosUp}
                       onKeyDown={(event) => onPosKey(event, block)}
                     >
                       <i className="ed-card-pos-fill" style={{ left: `${block.startMin / DAY_MINUTES * 100}%`, width: `${dur / DAY_MINUTES * 100}%` }} aria-hidden="true" />
                       <i className="ed-card-pos-knob" style={{ left: `${block.startMin / DAY_MINUTES * 100}%` }} aria-hidden="true" />
                     </div>
                     <div className="ed-card-actions">
-                      <button aria-label={t('edit.splitAria', { title: block.title })} disabled={dur < 2 || plan.blocks.length >= 48} onClick={() => split(block.id)}><IconSplit /><span>{t('edit.splitBtn')}</span></button>
+                      <button aria-label={t('edit.splitAria', { title: block.title })} disabled={dur < 2 || plan.blocks.length >= MAX_BLOCKS} onClick={() => split(block.id)}><IconSplit /><span>{t('edit.splitBtn')}</span></button>
                       <button className="danger" aria-label={t('edit.openAria', { title: block.title })} onClick={() => openBlock(block.id)}><IconClose /><span>{t('edit.openBtn')}</span></button>
                       <button className="danger strong" aria-label={t('edit.deleteAria', { title: block.title })} disabled={plan.blocks.length <= 1} title={t('edit.deleteHint')} onClick={() => onDeleteBlock(block.id)}><IconTrash /><span>{t('edit.deleteBtn')}</span></button>
                     </div>
@@ -632,6 +653,11 @@ export function App() {
               })}
             </div>
 
+            <div className="editor-end">
+              <button disabled={!history.length} onClick={undo}>{t('edit.undo')}</button>
+              <button disabled={!future.length} onClick={redo}>{t('edit.redo')}</button>
+              <button className="accent" disabled={busy} onClick={save}>{t('edit.save')}</button>
+            </div>
             <div className="ed-cta">
               <div>
                 <b>{t('edit.ctaTitle')}</b>
@@ -661,7 +687,18 @@ export function App() {
                 </div>
                 <PersonaCard reading={personality} t={t} />
                 <div className="insight-grid">{insights.map((item, index) => <details key={item.id} open={index === 0}><summary><span>0{index + 1}</span><h2>{item.text}</h2><b>+</b></summary><p>{item.detail}</p></details>)}</div>
-                <div className="share-panel"><div><p className="kicker">{t('discover.shareKicker')}</p><h2>{t('discover.shareTitle')}</h2></div><div><button className="build-button" onClick={() => void sharePlan()}>{t('discover.shareBtn')} <span>↗</span></button><button onClick={() => downloadJson('my-ideal-day.json', sanitizeForShare(plan))}>{t('discover.exportBtn')}</button></div></div>
+                {valid && <section className="share-panel">
+                  <div>
+                    <p className="kicker">{t('discover.shareKicker')}</p>
+                    <h2>{t('discover.shareTitle')}</h2>
+                    <p>{t('discover.shareSub')}</p>
+                    <details><summary>{t('share.preview')}</summary><Summary plan={plan} /></details>
+                  </div>
+                  <div>
+                    <button className="build-button" disabled={sharing} onClick={() => void sharePlan()}>{t('discover.shareBtn')} <span>↗</span></button>
+                    <button onClick={() => downloadJson('my-ideal-day.json', sanitizeForShare(plan))}>{t('discover.exportBtn')}</button>
+                  </div>
+                </section>}
               </>
             )}
 
@@ -691,18 +728,34 @@ export function App() {
 
         {view === 'library' && (
           <section className="library" data-el="library-view">
-            <div className="library-head"><div><p className="kicker">{t('library.kicker')}</p><h1>{t('library.title')}</h1></div>{lastDeleted && <button className="accent" onClick={() => void savePlan(lastDeleted).then(() => listPlans()).then(setSavedPlans).then(() => setLastDeleted(null))}>{t('library.restore')}</button>}</div>
-            {savedPlans.length === 0 ? <div className="empty"><span>{t('library.emptyNo')}</span><h2>{t('library.emptyTitle')}</h2><button className="accent" onClick={() => setView('compose')}>{t('library.emptyCta')}</button></div> : <div className="plan-grid">{savedPlans.map((item) => {
+            <div className="library-head">
+              <div><p className="kicker">{t('library.kicker')}</p><h1>{t('library.title')}</h1></div>
+              {lastDeleted && <button className="accent" disabled={busy} onClick={() => void library.execute({ kind: 'restore', plan: lastDeleted })}>{t('library.restore')}</button>}
+            </div>
+            {library.damaged > 0 && <p role="alert">{t('store.damaged', { n: library.damaged })}</p>}
+            <Transfer library={library} destination={cloud ? account : null} />
+            {savedPlans.length === 0 ? !busy && !error && <div className="empty">
+              <span>{t('library.emptyNo')}</span><h2>{t('library.emptyTitle')}</h2>
+              <button className="accent" onClick={() => goto('compose')}>{t('library.emptyCta')}</button>
+            </div> : <div className="plan-grid">{savedPlans.map((item) => {
               const d = new Date(item.updatedAt);
-              const month = d.toLocaleDateString(locale === 'zh-CN' ? 'zh-CN' : 'en-US', { month: 'short' });
+              const month = d.toLocaleDateString(locale, { month: 'short' });
               const day = String(d.getDate()).padStart(2, '0');
-              return <article key={item.planId}><div className="plan-poster" aria-hidden="true"><span className="plan-month">{month}</span><b className="plan-day">{day}</b><i className="plan-mark" /></div><h2>{item.title}</h2><Timeline blocks={item.blocks} /><div><button onClick={() => openSaved(item)}>{t('library.open')}</button><button onClick={() => void duplicate(item)}>{t('library.remix')}</button><button onClick={() => void removePlan(item.planId).then(() => { setLastDeleted(item); return listPlans(); }).then(setSavedPlans)}>{t('library.delete')}</button></div></article>;
+              return <article key={item.planId}>
+                <div className="plan-poster" aria-hidden="true"><span className="plan-month">{month}</span><b className="plan-day">{day}</b><i className="plan-mark" /></div>
+                <h2>{item.title}</h2><Timeline blocks={item.blocks} />
+                <div>
+                  <button onClick={() => openDay(item, 'notice.openedPlan')}>{t('library.open')}</button>
+                  <button disabled={busy} onClick={() => void library.execute({ kind: 'copy', plan: copyPlan(item, `${item.title.slice(0, 68)} — ${t('library.copy')}`) })}>{t('library.copy')}</button>
+                  <button disabled={busy} onClick={() => void library.execute({ kind: 'delete', plan: item })}>{t('library.delete')}</button>
+                </div>
+              </article>;
             })}</div>}
           </section>
         )}
         </div>
       </main>
-      <footer><Logo /><p>{t('footer.tagline')}</p><button onClick={() => { setPlan(null); setView('compose'); }}>{t('footer.reset')}</button></footer>
-    </div>
+      <footer><Logo /><p>{t('footer.tagline')}</p><button onClick={() => { if (mayReplace()) { setPlan(null); setWishes(''); goto('compose'); } }}>{t('footer.reset')}</button></footer>
+    </>
   );
 }
